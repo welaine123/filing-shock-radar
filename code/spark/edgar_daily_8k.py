@@ -10,11 +10,11 @@ For each day the task streams the archive (from sec.gov, or from a local / mount
 folder), reads every submission's header, keeps 8-K and 8-K/A, parses them with
 edgar_parse.py, and drops everything else without storing it. Output:
 
-  <out>/filings_8k/year_month=YYYY-MM/   silver.filings   one row per 8-K (key: accession)
+  <out>/filings_8k/archive_date=YYYY-MM-DD/   silver.filings   one row per 8-K (key: accession)
   <out>/archive_stats/                   one row per day: submissions, 8-Ks, bytes, seconds
 
-Rows are keyed by accession; partitions are overwritten per month, so a rerun
-replaces instead of duplicating.
+Rows are keyed by accession; partitions are overwritten per day, so rerunning a
+day (for example one that failed) replaces just that day instead of duplicating.
 
 Local test (one day, from a downloaded archive):
   python code/spark/edgar_daily_8k.py --master "local[*]" --start 2025-10-01 --end 2025-10-01 \
@@ -72,18 +72,25 @@ def open_archive(day: date, source: str, user_agent: str):
     return path.open("rb") if path.exists() else None
 
 
-def process_day(day: date, source: str, user_agent: str):
-    """Yield ('filing', row) for each 8-K in the day's archive, then one ('stats', row)."""
+def process_day(day: date, source: str, user_agent: str, attempts: int = 3):
+    """Yield ('filing', row) for each 8-K in the day's archive, then one ('stats', row).
+
+    A broken download (SEC 503, dropped connection) retries the whole day, so a day is
+    either complete or reported as failed; rows are deduplicated by accession later.
+    """
     from edgar_parse import form_type, parse_submission
 
     t0 = time.time()
-    stats = {"archive_date": day.isoformat(), "status": "ok", "submissions": 0, "eight_k": 0,
-             "bytes_all": 0, "bytes_8k": 0, "parse_errors": 0, "seconds": 0.0, "error": None}
-    try:
-        stream = open_archive(day, source, user_agent)
-        if stream is None:
-            stats["status"] = "no archive"
-        else:
+    for attempt in range(1, attempts + 1):
+        rows = []
+        stats = {"archive_date": day.isoformat(), "status": "ok", "submissions": 0, "eight_k": 0,
+                 "bytes_all": 0, "bytes_8k": 0, "parse_errors": 0, "seconds": 0.0, "error": None,
+                 "attempts": attempt}
+        try:
+            stream = open_archive(day, source, user_agent)
+            if stream is None:
+                stats["status"] = "no archive"
+                break
             with tarfile.open(fileobj=stream, mode="r|gz") as tar:
                 for member in tar:
                     if not member.isfile():
@@ -105,11 +112,18 @@ def process_day(day: date, source: str, user_agent: str):
                         continue
                     stats["eight_k"] += 1
                     stats["bytes_8k"] += len(data)
-                    yield "filing", to_row(filing, day)
+                    rows.append(to_row(filing, day))
             stream.close()
-    except Exception as exc:  # report the day as failed instead of killing the job
-        stats["status"] = "failed"
-        stats["error"] = repr(exc)[:500]
+            break
+        except Exception as exc:
+            stats["status"] = "failed"
+            stats["error"] = repr(exc)[:500]
+            if source == "sec" and attempt < attempts:
+                time.sleep(30 * attempt)
+                continue
+            break  # a local file will not get better by rereading it
+    for r in rows:
+        yield "filing", r
     stats["seconds"] = round(time.time() - t0, 1)
     yield "stats", stats
 
@@ -133,8 +147,9 @@ def to_row(f: dict, day: date) -> dict:
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--start", required=True, help="first day, YYYY-MM-DD")
-    ap.add_argument("--end", required=True, help="last day, YYYY-MM-DD")
+    ap.add_argument("--start", help="first day, YYYY-MM-DD")
+    ap.add_argument("--end", help="last day, YYYY-MM-DD")
+    ap.add_argument("--days", help="comma-separated days instead of a range, e.g. to rerun failed days")
     ap.add_argument("--source", default="sec", help='"sec" to stream from sec.gov, or a folder of <YYYYMMDD>.nc.tar.gz')
     ap.add_argument("--out", required=True, help="output root (local folder or gs://bucket/path)")
     ap.add_argument("--user-agent", default=os.environ.get("SEC_USER_AGENT", ""),
@@ -159,7 +174,12 @@ def main():
     if parser_file.exists():  # ship the parser to the executors (on Dataproc, --py-files does this)
         sc.addPyFile(str(parser_file))
 
-    days = list(business_days(date.fromisoformat(args.start), date.fromisoformat(args.end)))
+    if args.days:
+        days = sorted(date.fromisoformat(d.strip()) for d in args.days.split(",") if d.strip())
+    elif args.start and args.end:
+        days = list(business_days(date.fromisoformat(args.start), date.fromisoformat(args.end)))
+    else:
+        sys.exit("Give --start and --end, or --days.")
     print(f"{len(days)} business days, {days[0]} to {days[-1]}, source={args.source}")
     source, ua = args.source, args.user_agent
 
@@ -194,7 +214,7 @@ def main():
         T.StructField("submissions", T.LongType()), T.StructField("eight_k", T.LongType()),
         T.StructField("bytes_all", T.LongType()), T.StructField("bytes_8k", T.LongType()),
         T.StructField("parse_errors", T.LongType()), T.StructField("seconds", T.DoubleType()),
-        T.StructField("error", T.StringType()),
+        T.StructField("error", T.StringType()), T.StructField("attempts", T.IntegerType()),
     ])
     snames = [f.name for f in stats_schema.fields]
     stats = spark.createDataFrame(
@@ -203,13 +223,17 @@ def main():
 
     out = args.out.rstrip("/")
     (filings.dropDuplicates(["accession"])
-            .write.mode("overwrite").partitionBy("year_month").parquet(f"{out}/filings_8k"))
+            .write.mode("overwrite").partitionBy("archive_date").parquet(f"{out}/filings_8k"))
     stats.write.mode("append").parquet(f"{out}/archive_stats")
 
     s = stats.orderBy("archive_date").toPandas()
-    print(s[["archive_date", "status", "submissions", "eight_k", "bytes_all", "bytes_8k", "seconds", "error"]]
+    print(s[["archive_date", "status", "attempts", "submissions", "eight_k", "bytes_all", "bytes_8k", "seconds", "error"]]
           .to_string(index=False))
-    n = spark.read.parquet(f"{out}/filings_8k").where(f"archive_date between '{args.start}' and '{args.end}'").count()
+    failed = s.loc[s["status"] == "failed", "archive_date"].tolist()
+    if failed:
+        print(f"\n{len(failed)} failed days; rerun them with --days {','.join(failed)}")
+    first, last = days[0].isoformat(), days[-1].isoformat()
+    n = spark.read.parquet(f"{out}/filings_8k").where(f"archive_date between '{first}' and '{last}'").count()
     print(f"\n{s['submissions'].sum():,} submissions read, {s['bytes_all'].sum() / 2**30:.2f} GB; "
           f"{n:,} unique 8-Ks written to {out}/filings_8k")
     spark.stop()

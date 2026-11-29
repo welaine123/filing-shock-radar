@@ -15,10 +15,10 @@ Steps:
      accepted_et, session, items_api.
   4. Optionally (--filings-out) join it onto the filings and write silver.filings_timed.
 
-The API's acceptanceDateTime ends in "Z" but the clock it reports must be checked,
-not assumed: --check compares it with the ACCEPTANCE-DATETIME (US/Eastern) in the
-full-submission headers already parsed for October 2025, and prints which reading
-matches.
+The API's acceptanceDateTime ends in "Z"; --check compares it with the
+ACCEPTANCE-DATETIME (US/Eastern) in the full-submission headers parsed for October
+2025 and prints which reading matches. Result on 114 filings: read as UTC 100%,
+as Eastern 0%, so the default is UTC.
 
 Usage:
   export SEC_USER_AGENT="Your Name your@email"
@@ -158,8 +158,9 @@ def main():
         if basis == "auto":
             basis = max(agree, key=agree.get)
     if basis == "auto":
-        basis = "et"
-        print("No --check given; reading acceptanceDateTime as US/Eastern (verified on Oct 2025: rerun with --check).")
+        basis = "utc"
+        print("No --check given; reading acceptanceDateTime as UTC "
+              "(verified Nov 2026: 114 of 114 Oct 2025 filings matched their header times as UTC, 0 as Eastern).")
     acc["accepted_utc"] = to_times(acc["acceptance_raw"], basis)
     acc["accepted_et"] = acc["accepted_utc"].dt.tz_convert(ET).dt.strftime("%Y-%m-%dT%H:%M:%S%z")
     acc["session"] = session_of(acc["accepted_utc"])
