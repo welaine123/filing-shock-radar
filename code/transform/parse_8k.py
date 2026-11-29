@@ -27,177 +27,19 @@ Usage:
 """
 import argparse
 import gzip
-import html
 import os
 import re
 import sys
 import time
 from concurrent.futures import ProcessPoolExecutor
-from datetime import datetime
 from pathlib import Path
-from zoneinfo import ZoneInfo
 
-ET = ZoneInfo("America/New_York")
-UTC = ZoneInfo("UTC")
-EX99_CAP = 200_000  # characters kept per filing
-
-# Official 8-K item titles, matched by a distinctive phrase (header wording varies a little).
-ITEM_PHRASES = [
-    ("1.01", "entry into a material definitive"), ("1.02", "termination of a material definitive"),
-    ("1.03", "bankruptcy or receivership"), ("1.04", "mine safety"),
-    ("1.05", "material cybersecurity"), ("2.01", "completion of acquisition"),
-    ("2.02", "results of operations"), ("2.03", "creation of a direct financial"),
-    ("2.04", "triggering events"), ("2.05", "associated with exit"),
-    ("2.06", "material impairment"), ("3.01", "notice of delisting"),
-    ("3.02", "unregistered sales"), ("3.03", "material modification"),
-    ("4.01", "certifying accountant"), ("4.02", "non-reliance"),
-    ("5.01", "changes in control"), ("5.02", "departure of directors"),
-    ("5.03", "amendments to articles"), ("5.04", "temporary suspension of trading"),
-    ("5.05", "code of ethics"), ("5.06", "shell company"),
-    ("5.07", "submission of matters"), ("5.08", "shareholder nominations"),
-    ("5.08", "shareholder director nominations"), ("6.01", "abs informational"),
-    ("6.02", "change of servicer"), ("6.03", "change in credit enhancement"),
-    ("6.04", "failure to make a required distribution"), ("6.05", "securities act updating"),
-    ("7.01", "regulation fd"), ("8.01", "other events"),
-    ("9.01", "financial statements and exhibits"),
-]
-CODE_RE = re.compile(r"\b(\d\.\d{2})\b")
-
-
-def item_code(title: str):
-    m = CODE_RE.search(title)
-    if m:
-        return m.group(1)
-    t = title.lower()
-    for code, phrase in ITEM_PHRASES:
-        if phrase in t:
-            return code
-    return None
-
-
-def hfield(header: str, name: str):
-    m = re.search(rf"^\s*{re.escape(name)}:\s*(.*?)\s*$", header, re.M)
-    return m.group(1) if m else None
-
-
-TAG_RE = re.compile(r"<[^>]+>")
-DROP_RE = re.compile(r"<(script|style|ix:header|head)\b.*?</\1>", re.I | re.S)
-WS_RE = re.compile(r"[ \t\r\f\v\xa0]+")
-NL_RE = re.compile(r"\n\s*\n+")
-
-
-def html_to_text(s: str) -> str:
-    s = DROP_RE.sub(" ", s)
-    s = re.sub(r"<(br|/p|/div|/tr|/h\d|/li)\b[^>]*>", "\n", s, flags=re.I)
-    s = TAG_RE.sub(" ", s)
-    s = html.unescape(s)
-    s = WS_RE.sub(" ", s)
-    s = NL_RE.sub("\n\n", s)
-    return s.strip()
-
-
-def doc_kind(dtype: str, fname: str) -> str:
-    t, f = dtype.upper(), fname.lower()
-    if t.startswith("8-K"):
-        return "main"
-    if t.startswith("EX-99"):
-        return "ex99"
-    if t.startswith("EX-101") or t in ("XML", "JSON", "ZIP") or f.endswith((".xml", ".xsd", ".json")):
-        return "xbrl"
-    if t == "GRAPHIC" or f.endswith((".jpg", ".jpeg", ".png", ".gif")):
-        return "graphic"
-    if f.endswith(".pdf") or t == "PDF":
-        return "pdf"
-    if t.startswith("EX-"):
-        return "other_exhibit"
-    return "other"
-
-
-KINDS = ["main", "ex99", "other_exhibit", "xbrl", "graphic", "pdf", "other"]
-DOC_RE = re.compile(r"<DOCUMENT>(.*?)</DOCUMENT>", re.S)
+from edgar_parse import parse_submission  # shared with the Spark job
 
 
 def parse_file(path: str):
     raw = gzip.decompress(Path(path).read_bytes())
-    text = raw.decode("latin-1")
-    header = text.split("</SEC-HEADER>", 1)[0]
-
-    acc_dt = re.search(r"<ACCEPTANCE-DATETIME>(\d{14})", header)
-    accepted_et = accepted_utc = None
-    session = None
-    if acc_dt:
-        accepted_et = datetime.strptime(acc_dt.group(1), "%Y%m%d%H%M%S").replace(tzinfo=ET)
-        accepted_utc = accepted_et.astimezone(UTC)
-        hm = accepted_et.hour * 60 + accepted_et.minute
-        session = ("pre-market" if 4 * 60 <= hm < 9 * 60 + 30 else
-                   "market" if hm < 16 * 60 and hm >= 9 * 60 + 30 else
-                   "after-hours" if 16 * 60 <= hm < 20 * 60 else "overnight")
-
-    titles = [t.strip() for t in re.findall(r"ITEM INFORMATION:\s*(.+)", header)]
-    titles += [f"Item {c}" for c in re.findall(r"<ITEMS>\s*(\d\.\d{2})", header)]
-    codes = []
-    for t in titles:
-        c = item_code(t)
-        if c and c not in codes:
-            codes.append(c)
-
-    first = header.split("COMPANY DATA:", 1)[1] if "COMPANY DATA:" in header else header
-    sic_raw = hfield(first, "STANDARD INDUSTRIAL CLASSIFICATION") or ""
-    sic = re.search(r"\[(\d+)\]", sic_raw)
-
-    docs, sizes, main_parts, ex99_parts = [], dict.fromkeys(KINDS, 0), [], []
-    for m in DOC_RE.finditer(text):
-        d = m.group(1)
-        dtype = (re.search(r"<TYPE>([^\n]*)", d) or [None, ""])[1].strip()
-        fname = (re.search(r"<FILENAME>([^\n]*)", d) or [None, ""])[1].strip()
-        seq = (re.search(r"<SEQUENCE>([^\n]*)", d) or [None, ""])[1].strip()
-        body = d.split("<TEXT>", 1)[1] if "<TEXT>" in d else d
-        kind = doc_kind(dtype, fname)
-        nbytes = len(body)
-        sizes[kind] += nbytes
-        docs.append({"type": dtype, "sequence": seq, "filename": fname, "kind": kind,
-                     "bytes": nbytes, "uuencoded": body.lstrip().startswith("begin ")})
-        if kind == "main":
-            main_parts.append(html_to_text(body))
-        elif kind == "ex99" and sum(map(len, ex99_parts)) < EX99_CAP:
-            ex99_parts.append(html_to_text(body))
-
-    main_text = "\n\n".join(main_parts)
-    first_item = re.search(r"\bItem\s*\d\.\d{2}", main_text, re.I)
-    main_body = main_text[first_item.start():] if first_item else main_text
-    ex99_text = "\n\n".join(ex99_parts)[:EX99_CAP]
-    accession = hfield(header, "ACCESSION NUMBER") or Path(path).name.split(".")[0]
-    filing = {
-        "accession": accession,
-        "form": hfield(header, "CONFORMED SUBMISSION TYPE"),
-        "cik": hfield(first, "CENTRAL INDEX KEY"),
-        "company": hfield(first, "COMPANY CONFORMED NAME"),
-        "sic": sic.group(1) if sic else None,
-        "sic_desc": re.sub(r"\s*\[\d+\]\s*$", "", sic_raw) or None,
-        "state_inc": hfield(first, "STATE OF INCORPORATION"),
-        "fiscal_year_end": hfield(first, "FISCAL YEAR END"),
-        "n_filers": max(1, header.count("COMPANY DATA:")),
-        "period": hfield(header, "CONFORMED PERIOD OF REPORT"),
-        "filed_date": hfield(header, "FILED AS OF DATE"),
-        "accepted_et": accepted_et.isoformat() if accepted_et else None,
-        "accepted_utc": accepted_utc,
-        "session": session,
-        "item_codes": codes,
-        "item_titles": titles,
-        "unmapped_items": [t for t in titles if item_code(t) is None],
-        "n_docs": len(docs),
-        "raw_bytes": len(raw),
-        **{f"bytes_{k}": v for k, v in sizes.items()},
-        "main_text": main_text,
-        "main_body": main_body,
-        "ex99_text": ex99_text,
-        "main_chars": len(main_text),
-        "body_chars": len(main_body),
-        "ex99_chars": len(ex99_text),
-    }
-    for d in docs:
-        d["accession"] = accession
-    return filing, docs
+    return parse_submission(raw.decode("latin-1"), len(raw), Path(path).name.split(".")[0])
 
 
 def main():
