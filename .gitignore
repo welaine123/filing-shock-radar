@@ -1,0 +1,22 @@
+# secrets
+.env
+*.env
+!.env.example
+.zshrc
+
+# data lives in $FSR_DATA or GCS, not in the repo
+data/
+*.txt.gz
+*.tar.gz
+*.idx.gz
+bars_*.parquet
+filings_8k.parquet
+documents_8k.parquet
+
+# python / OS
+__pycache__/
+*.pyc
+.ipynb_checkpoints/
+.DS_Store
+.venv/
+_old_flat_scripts/
