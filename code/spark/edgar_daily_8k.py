@@ -59,7 +59,9 @@ def open_archive(day: date, source: str, user_agent: str):
         url = SEC_FEED.format(y=day.year, q=(day.month - 1) // 3 + 1, d=f"{day:%Y%m%d}")
         for attempt in range(5):
             r = requests.get(url, headers={"User-Agent": user_agent}, stream=True, timeout=(20, 300))
-            if r.status_code == 404:
+            # SEC answers 403 (not 404) for a day with no archive. Checked on 2025:
+            # all 14 days that got 403 were SEC holidays, and every working day was ok.
+            if r.status_code in (403, 404):
                 return None
             if r.status_code in (429, 500, 502, 503, 504):
                 time.sleep(10 * 2 ** attempt)
@@ -233,7 +235,9 @@ def main():
     if failed:
         print(f"\n{len(failed)} failed days; rerun them with --days {','.join(failed)}")
     first, last = days[0].isoformat(), days[-1].isoformat()
-    n = spark.read.parquet(f"{out}/filings_8k").where(f"archive_date between '{first}' and '{last}'").count()
+    n = 0
+    if int(s["eight_k"].sum()) > 0:  # an all-failed run writes no files to read back
+        n = spark.read.parquet(f"{out}/filings_8k").where(f"archive_date between '{first}' and '{last}'").count()
     print(f"\n{s['submissions'].sum():,} submissions read, {s['bytes_all'].sum() / 2**30:.2f} GB; "
           f"{n:,} unique 8-Ks written to {out}/filings_8k")
     spark.stop()
