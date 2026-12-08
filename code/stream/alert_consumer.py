@@ -126,7 +126,7 @@ def describe(a: dict) -> str:
     tag = "WATCH " if a["watchlist"] else "      "
     return (f"[{a['severity']:<6}] {tag}{(a['symbol'] or '?'):<6} {(a['company'] or '')[:32]:<32} "
             f"{what[:30]:<30} {a['session']:<11} {a['impact_ratio']:.1f}x normal, {exp}"
-            f"  ({a['latency_sec'] / 60:.1f} min after filing)")
+            + ("  (replay)" if a["replay"] else f"  ({a['latency_sec'] / 60:.1f} min after filing)"))
 
 
 class Sink:
