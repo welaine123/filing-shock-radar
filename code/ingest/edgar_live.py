@@ -7,6 +7,8 @@ filing once (keyed by accession number), and stores it:
   * always: one small JSON file per filing in data/landing/edgar/
             (a folder Spark Structured Streaming can read as a file stream)
   * optional: MongoDB, when MONGODB_URI is set (db filing_radar, collection filings_live)
+  * optional: Google Cloud Pub/Sub, with --pubsub (topic filings-8k); the alert
+            consumer (code/stream/alert_consumer.py) reads it from a subscription
 
 EDGAR accepts filings 6:00 am - 10:00 pm Eastern on business days, so the feed
 is quiet outside those hours.
@@ -15,6 +17,7 @@ Usage:
   export SEC_USER_AGENT="Your Name your@email"     # required by the SEC
   python edgar_live.py --once        # one poll, print what it found
   python edgar_live.py               # keep polling every 60 s (Ctrl+C to stop)
+  python edgar_live.py --pubsub      # also publish each new filing to Pub/Sub
 """
 import argparse
 import html
@@ -78,8 +81,24 @@ def parse_feed(xml_bytes: bytes) -> list[dict]:
     return rows
 
 
+class Publisher:
+    """Publishes each new filing to a Pub/Sub topic (JSON body, accession as attribute)."""
+
+    def __init__(self, project: str, topic: str):
+        from google.cloud import pubsub_v1  # only needed with --pubsub
+        self.client = pubsub_v1.PublisherClient()
+        self.topic = self.client.topic_path(project, topic)
+        print(f"Pub/Sub: publishing to {self.topic}")
+
+    def send(self, row: dict, **attrs) -> str:
+        future = self.client.publish(self.topic, json.dumps(row).encode(), accession=row["accession"] or "",
+                                     form=row.get("form") or "", **attrs)
+        return future.result(timeout=30)
+
+
 class Store:
-    def __init__(self, out_dir: Path):
+    def __init__(self, out_dir: Path, publisher=None):
+        self.publisher = publisher
         self.out_dir = out_dir
         self.landing = DATA / "landing" / "edgar"
         out_dir.mkdir(parents=True, exist_ok=True)
@@ -114,6 +133,8 @@ class Store:
         if self.mongo is not None:
             doc = dict(row, _id=acc)
             self.mongo.update_one({"_id": acc}, {"$setOnInsert": doc}, upsert=True)
+        if self.publisher is not None:
+            self.publisher.send(row)
         return True
 
 
@@ -144,11 +165,14 @@ def main():
     ap.add_argument("--interval", type=int, default=60, help="seconds between polls (default 60)")
     ap.add_argument("--count", type=int, default=100, help="entries per poll (max 100)")
     ap.add_argument("--once", action="store_true", help="poll once and exit")
+    ap.add_argument("--pubsub", action="store_true", help="also publish new filings to Pub/Sub")
+    ap.add_argument("--project", default=os.environ.get("GCP_PROJECT", "filing-shock-radar"))
+    ap.add_argument("--topic", default="filings-8k")
     args = ap.parse_args()
 
     session = requests.Session()
     session.headers.update({"User-Agent": user_agent(), "Accept-Encoding": "gzip, deflate"})
-    store = Store(DATA / "edgar_live")
+    store = Store(DATA / "edgar_live", Publisher(args.project, args.topic) if args.pubsub else None)
     print(f"Watching EDGAR for {args.form} filings; {len(store.seen)} already stored.")
 
     backoff = args.interval

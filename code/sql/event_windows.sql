@@ -15,7 +15,7 @@ WITH spy AS (
 SELECT day,
        row_number() OVER (ORDER BY day) AS idx,
        timezone('America/New_York', day + INTERVAL '9 hours 30 minutes') AS open_ts,
-       timezone('America/New_York', day + CASE WHEN day IN (DATE '2024-07-03', DATE '2024-11-29',
+       timezone('America/New_York', day + CASE WHEN day IN (DATE '2023-11-24', DATE '2024-07-03', DATE '2024-11-29',
                 DATE '2024-12-24', DATE '2025-07-03', DATE '2025-11-28', DATE '2025-12-24')
                 THEN INTERVAL '13 hours' ELSE INTERVAL '16 hours' END) AS close_ts
 FROM spy WHERE n >= 150;
@@ -67,14 +67,27 @@ today AS (
 nxt AS (
   SELECT t.*, n.day AS next_day
   FROM today t ASOF LEFT JOIN trading_days n ON t.t0 <= n.open_ts
-)
+),
+per_filing AS (
 SELECT x.*, d.idx AS react_idx, d.close_ts,
        CASE WHEN x.intraday THEN x.t0 ELSE d.open_ts END AS t_react,
        x.t0 - INTERVAL 1 MINUTE AS ref_cut,
        least(CASE WHEN x.intraday THEN x.t0 ELSE d.open_ts END + INTERVAL 30 MINUTE, d.close_ts)
          - INTERVAL 1 MINUTE AS cut30
 FROM (SELECT *, CASE WHEN intraday THEN et_day ELSE next_day END AS react_day FROM nxt) x
-JOIN trading_days d ON d.day = x.react_day;
+JOIN trading_days d ON d.day = x.react_day
+)
+-- One event per company per reaction day: several 8-Ks the same day are one piece of
+-- news for the market. Timing comes from the first filing; items are merged.
+SELECT symbol, react_day,
+       arg_min(accession, t0) AS accession, count(*) AS n_filings,
+       any_value(cik) AS cik, arg_min(company, t0) AS company, arg_min(session, t0) AS session,
+       list_sort(list_distinct(flatten(list(item_codes)))) AS item_codes,
+       min(t0) AS t0, arg_min(intraday, t0) AS intraday,
+       any_value(react_idx) AS react_idx, any_value(close_ts) AS close_ts,
+       arg_min(t_react, t0) AS t_react, arg_min(ref_cut, t0) AS ref_cut, arg_min(cut30, t0) AS cut30
+FROM per_filing
+GROUP BY symbol, react_day;
 
 -- step: prices
 -- ASOF joins: the last bar that had ended by t0 (reference price) and by 30 minutes
@@ -89,7 +102,7 @@ m_ref AS (SELECT e.accession, b.close AS m_ref
           FROM events e ASOF JOIN spy b ON e.ref_cut >= b.ts),
 m_30 AS  (SELECT e.accession, b.close AS m30
           FROM events e ASOF JOIN spy b ON e.cut30 >= b.ts)
-SELECT e.accession, e.symbol, e.company, e.session, e.item_codes, e.t0 AS accepted_utc,
+SELECT e.accession, e.n_filings, e.symbol, e.company, e.session, e.item_codes, e.t0 AS accepted_utc,
        e.t_react, e.intraday, e.react_day, e.react_idx,
        date_diff('minute', s_ref.ref_ts, e.t0) AS ref_age_min,
        sc.n_bars AS react_day_bars,

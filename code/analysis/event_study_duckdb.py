@@ -111,7 +111,7 @@ def main():
     pct = lambda x: f"{x:.1%}"
     lines = [f"# Event study: {args.year} 8-Ks (DuckDB, liquid universe)", "", "## Coverage", "",
              f"- {cover.all_8k:,} 8-Ks accepted in {args.year} (amendments excluded)",
-             f"- {cover.in_universe:,} filed by a company in the minute-bar universe",
+             f"- {cover.in_universe:,} events (company-days; same-day 8-Ks merged) for companies in the minute-bar universe",
              f"- {cover.with_prices:,} with prices around the event; {cover.liquid:,} liquid events used below", "",
              "## By item (dashed line in the chart = the stock's normal day)", "",
              "| Item | n | median 1-day AR | median abs AR 30 min | median abs AR 1 day | abs AR > 5% | vs normal day |",
