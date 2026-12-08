@@ -19,9 +19,10 @@ This project (1) learns from full years of filings and minute prices which kinds
 3. **Restructurings (2.05) are next at 2.2×.** Officer changes, new debt, shareholder votes and bylaw changes sit near 1× a normal day.
 4. **Companies file news outside market hours.** Over 2024–2025, 58% of 8-Ks landed after the close and 28% before the open ([Q1](results/queries/q1_filing_clock.md)). Pre-market filings move prices 2.2× normal, after-hours 1.5×, filings during the session 0.5×.
 5. **Item combinations add little beyond earnings** ([Q5](results/queries/q5_item_combos.md)): the top five combinations all contain 2.02 and all sit near 4×. On the watchlist, Microsoft, Snowflake and Oracle have the most outsized earnings reactions relative to their own normal days ([Q4](results/queries/q4_watchlist_earnings.md)).
-6. **The largest single moves sit under generic items** (8.01 "other events", 7.01 Reg FD): Corcept +109%, Wolfspeed ±100% around its bankruptcy, Opendoor +77%. Item codes alone miss these; reading the text is the next step.
+6. **It holds out of sample.** Run on 2024 alone (10,079 events), the same ranking comes back: earnings 4.7×, restructuring 2.1×, the routine items near 1×; the rank correlation of the items' impact between 2024 and 2025 is **0.94**, and the session pattern repeats (pre-market 2.4× / 2.2×, market 0.5× both years) ([`results/out_of_sample/`](results/out_of_sample/summary.md)).
+7. **The largest single moves sit under generic items** (8.01 "other events", 7.01 Reg FD): Corcept +109%, Wolfspeed ±100% around its bankruptcy, Opendoor +77%. Item codes alone miss these; reading the text is the next step.
 
-Full tables: [`results/event_study_2025/summary.md`](results/event_study_2025/summary.md). October pilot: [`results/event_study/`](results/event_study/). EDA: [`results/eda/`](results/eda/).
+Full tables: [`results/event_study_2025/summary.md`](results/event_study_2025/summary.md), [`results/event_study_2024/summary.md`](results/event_study_2024/summary.md). October pilot: [`results/event_study/`](results/event_study/). EDA: [`results/eda/`](results/eda/).
 
 ## Scale
 
@@ -30,7 +31,7 @@ Full tables: [`results/event_study_2025/summary.md`](results/event_study_2025/su
 | SEC daily bulk archives, 2024 + 2025 | **1,738,640 filings, 3.9 TB uncompressed**, read in full | Spark on Dataproc (4 × e2-standard-4), streamed straight from sec.gov; 6 h 18 min (2024) and 6 h 46 min (2025), about $5 per year |
 | 8-Ks extracted | 68,694 (2024) + 67,563 (2025) | One Parquet partition per archive day in GCS |
 | Acceptance times | 136,851 filings, 7,590 companies | SEC submissions API, cached |
-| Minute bars, regular session | **97.0M bars** (Dec 2024 – Jan 2026), 1,000 most-traded stocks + SPY | Alpaca, 10,520 calls, 98 min |
+| Minute bars, regular session | **97.0M bars** for 2025 and a second set for 2024, 1,000 most-traded stocks + SPY each | Alpaca, about 10,500 calls and 100 min per year |
 | Daily bars | 1.15M, 4,267 symbols | Alpaca; picks the liquid universe |
 | Live 8-Ks | about 270 a business day, seen about 1 minute after acceptance | EDGAR feed → Pub/Sub |
 
