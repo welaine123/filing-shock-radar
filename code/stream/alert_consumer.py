@@ -156,7 +156,11 @@ class Sink:
 
     def write(self, a: dict):
         if self.coll is not None:
-            self.coll.replace_one({"_id": a["_id"]}, a, upsert=True)
+            if a["replay"]:
+                # A replay never overwrites the live alert for the same filing (and its real latency).
+                self.coll.update_one({"_id": a["_id"]}, {"$setOnInsert": a}, upsert=True)
+            else:
+                self.coll.replace_one({"_id": a["_id"]}, a, upsert=True)
         with self.lock:
             self.count += 1
         if self.show_all or a["watchlist"] or a["severity"] == "HIGH":
