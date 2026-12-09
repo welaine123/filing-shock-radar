@@ -1,8 +1,26 @@
 # AI step: Claude over the MongoDB MCP server
 
-The live alerts sit in MongoDB Atlas (`filing_radar.alerts`, plus `filings_live` and the October pilot `filings_8k`). Claude Desktop reaches them through the official MongoDB MCP server, read-only, so an analyst can ask in plain English ("which watchlist stocks filed today, and what move should I expect?") and Claude writes and runs the MQL.
+The live alerts sit in MongoDB Atlas (`filing_radar.alerts`, plus `filings_live` and the October pilot `filings_8k`). Claude (Claude Code or Claude Desktop) reaches them through the official MongoDB MCP server, read-only, so an analyst can ask in plain English ("which watchlist stocks filed today, and what move should I expect?") and Claude writes and runs the MQL.
 
 ## Set up (once, on your own machine)
+
+The server needs Node.js 20 or newer. On an Intel Mac, a prebuilt Node from conda-forge avoids a long Homebrew source build:
+
+```bash
+conda create -n mcpnode -c conda-forge nodejs=22 -y
+```
+
+**Claude Code** (used in the demo). The connection string is read from the `MONGODB_URI` environment variable, so it is never typed or committed:
+
+```bash
+claude mcp add MongoDB -s user -e MDB_MCP_CONNECTION_STRING="$MONGODB_URI" \
+  -e PATH="/opt/anaconda3/envs/mcpnode/bin:/usr/bin:/bin" \
+  -- /opt/anaconda3/envs/mcpnode/bin/npx -y mongodb-mcp-server@latest --readOnly
+claude mcp list        # MongoDB: ... ✔ Connected
+```
+
+**Claude Desktop** (alternative):
+
 
 1. Claude Desktop → Settings → Developer → Edit Config.
 2. Add the server. The connection string goes **only** in this local file, never in the repo:
